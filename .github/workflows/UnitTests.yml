@@ -38,6 +38,7 @@ jobs:
           cd rojo-resolver
           npm install
           npm run build
+          node --test tests/*.test.js
 
       - name: Setup roblox-ts repo
         run: |
