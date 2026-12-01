@@ -152,6 +152,10 @@ function isValidRojoConfig(value: unknown): value is RojoFile {
 	return validateRojo.get()(value) === true;
 }
 
+function hasDefaultProject(directory: string) {
+	return fs.statSync(path.join(directory, ROJO_DEFAULT_NAME), { throwIfNoEntry: false })?.isFile();
+}
+
 function convertToLuau(filePath: string) {
 	const ext = path.extname(filePath);
 	if (ext === LUA_EXT) return filePath.slice(0, -ext.length) + LUAU_EXT;
@@ -275,7 +279,7 @@ export class RojoResolver {
 			this.filePathToRbxPathMap.set(itemPath, [...this.rbxPath]);
 		} else {
 			const isDirectory = fs.pathExistsSync(realPath) && fs.statSync(realPath).isDirectory();
-			if (isDirectory && fs.readdirSync(realPath).includes(ROJO_DEFAULT_NAME)) {
+			if (isDirectory && hasDefaultProject(realPath)) {
 				this.parseConfig(path.join(itemPath, ROJO_DEFAULT_NAME), true);
 			} else {
 				this.partitions.unshift({
@@ -294,29 +298,27 @@ export class RojoResolver {
 		const realPath = fs.realpathSync(directory);
 		const children = fs.readdirSync(realPath);
 
-		if (children.includes(ROJO_DEFAULT_NAME)) {
+		if (children.includes(ROJO_DEFAULT_NAME) && hasDefaultProject(realPath)) {
 			this.parseConfig(path.join(directory, ROJO_DEFAULT_NAME));
 			return;
 		}
 
 		if (item) this.rbxPath.push(item);
 
-		// *.project.json
+		// parse projects before descending into child directories
+		const directories = new Array<string>();
 		for (const child of children) {
 			const childPath = path.join(directory, child);
-			const childRealPath = fs.realpathSync(childPath);
-			if (fs.statSync(childRealPath).isFile() && child !== ROJO_DEFAULT_NAME && ROJO_FILE_REGEX.test(child)) {
+			const stat = fs.statSync(childPath, { throwIfNoEntry: false });
+			if (stat?.isDirectory()) {
+				directories.push(child);
+			} else if (stat?.isFile() && child !== ROJO_DEFAULT_NAME && ROJO_FILE_REGEX.test(child)) {
 				this.parseConfig(childPath);
 			}
 		}
 
-		// folders
-		for (const child of children) {
-			const childPath = path.join(directory, child);
-			const childRealPath = fs.realpathSync(childPath);
-			if (fs.statSync(childRealPath).isDirectory()) {
-				this.searchDirectory(childPath, child);
-			}
+		for (const child of directories) {
+			this.searchDirectory(path.join(directory, child), child);
 		}
 
 		if (item) this.rbxPath.pop();
