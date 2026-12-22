@@ -17,13 +17,15 @@
 	"license": "MIT",
 	"dependencies": {
 		"ajv": "^8.20.0",
-		"fs-extra": "^11.4.0"
+		"fs-extra": "^11.4.0",
+		"picomatch": "^4.0.7"
 	},
 	"devDependencies": {
 		"@eslint/compat": "^2.1.1",
 		"@eslint/js": "^10.0.1",
 		"@types/fs-extra": "^11.0.4",
 		"@types/node": "25.5.0",
+		"@types/picomatch": "^4.0.3",
 		"eslint": "^10.10.0",
 		"eslint-config-prettier": "^10.1.8",
 		"eslint-plugin-no-autofix": "^2.1.0",

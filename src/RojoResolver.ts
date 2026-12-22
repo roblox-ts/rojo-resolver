@@ -2,6 +2,8 @@ import Ajv from "ajv";
 import fs from "fs-extra";
 import path from "path";
 
+import { compileRules, RuleMatcher, SyncRule } from "./SyncRules";
+
 const PACKAGE_ROOT = path.join(__dirname, "..");
 
 const LUA_EXT = ".lua";
@@ -38,6 +40,8 @@ interface RojoTreeMembers {
 }
 
 interface RojoFile {
+	syncRules?: Array<SyncRule>;
+	emitLegacyScripts?: boolean;
 	servePort?: number;
 	name: string;
 	tree: RojoTree;
@@ -54,6 +58,16 @@ export enum RbxType {
 	Script,
 	LocalScript,
 }
+
+const RULE_TYPES = new Map<string, RbxType>([
+	["serverScript", RbxType.Script],
+	["pluginScript", RbxType.Script],
+	["legacyServerScript", RbxType.Script],
+	["runContextServerScript", RbxType.Script],
+	["runContextClientScript", RbxType.Script],
+	["clientScript", RbxType.LocalScript],
+	["legacyClientScript", RbxType.LocalScript],
+]);
 
 const SUB_EXT_TYPE_MAP = new Map<string, RbxType>([
 	[MODULE_SUBEXT, RbxType.ModuleScript],
@@ -219,6 +233,8 @@ export class RojoResolver {
 
 	private rbxPath = new Array<string>();
 	private partitions = new Array<PartitionInfo>();
+	private partitionRules = new Map<PartitionInfo, RuleMatcher>();
+	private fileRules = new Map<string, RuleMatcher>();
 	private filePathToRbxPathMap = new Map<string, RbxPath>();
 	private isolatedContainers = [...DEFAULT_ISOLATED_CONTAINERS];
 	public isGame = false;
@@ -231,7 +247,11 @@ export class RojoResolver {
 				configJson = JSON.parse(fs.readFileSync(realPath).toString());
 			} finally {
 				if (isValidRojoConfig(configJson)) {
-					this.parseTree(path.dirname(rojoConfigFilePath), configJson.name, configJson.tree, doNotPush);
+					const base = path.dirname(rojoConfigFilePath);
+					const rules = configJson.syncRules?.length
+						? compileRules(base, configJson.syncRules, configJson.emitLegacyScripts)
+						: undefined;
+					this.parseTree(base, configJson.name, configJson.tree, doNotPush, rules);
 				} else {
 					this.warn(`RojoResolver: Invalid configuration! ${ajv.errorsText(validateRojo.get().errors)}`);
 				}
@@ -241,11 +261,14 @@ export class RojoResolver {
 		}
 	}
 
-	private parseTree(basePath: string, name: string, tree: RojoTree, doNotPush = false) {
+	private parseTree(basePath: string, name: string, tree: RojoTree, doNotPush = false, rules?: RuleMatcher) {
 		if (!doNotPush) this.rbxPath.push(name);
 
 		if (tree.$path !== undefined) {
-			this.parsePath(path.resolve(basePath, typeof tree.$path === "string" ? tree.$path : tree.$path.optional));
+			this.parsePath(
+				path.resolve(basePath, typeof tree.$path === "string" ? tree.$path : tree.$path.optional),
+				rules,
+			);
 		}
 
 		if (tree.$className === "DataModel") {
@@ -253,44 +276,45 @@ export class RojoResolver {
 		}
 
 		for (const childName of Object.keys(tree).filter(v => !v.startsWith("$"))) {
-			this.parseTree(basePath, childName, tree[childName]);
+			this.parseTree(basePath, childName, tree[childName], false, rules);
 		}
 
 		if (!doNotPush) this.rbxPath.pop();
 	}
 
-	private parsePath(itemPath: string) {
+	private parsePath(itemPath: string, rules?: RuleMatcher) {
+		const isDirectory = fs.statSync(itemPath, { throwIfNoEntry: false })?.isDirectory() ?? false;
+		const rule = isDirectory ? undefined : rules?.(itemPath);
 		itemPath = convertToLuau(itemPath);
 		// a project file contributes its tree at the mount point, without adding its project name
-		if (ROJO_FILE_REGEX.test(path.basename(itemPath))) {
+		if (rule ? rule.use === "project" : ROJO_FILE_REGEX.test(path.basename(itemPath))) {
 			if (fs.pathExistsSync(itemPath)) {
 				this.parseConfig(itemPath, true);
 			}
 			return;
 		}
 
-		const realPath = fs.pathExistsSync(itemPath) ? fs.realpathSync(itemPath) : itemPath;
 		const ext = path.extname(itemPath);
-		if (ROJO_MODULE_EXTS.has(ext)) {
+		if (!isDirectory && (ROJO_MODULE_EXTS.has(ext) || rule)) {
 			this.filePathToRbxPathMap.set(itemPath, [...this.rbxPath]);
+			if (rules) this.fileRules.set(itemPath, rules);
+			else this.fileRules.delete(itemPath);
 		} else {
-			const isDirectory = fs.pathExistsSync(realPath) && fs.statSync(realPath).isDirectory();
-			if (isDirectory && fs.readdirSync(realPath).includes(ROJO_DEFAULT_NAME)) {
+			if (isDirectory && fs.readdirSync(itemPath).includes(ROJO_DEFAULT_NAME)) {
 				this.parseConfig(path.join(itemPath, ROJO_DEFAULT_NAME), true);
 			} else {
-				this.partitions.unshift({
-					fsPath: itemPath,
-					rbxPath: [...this.rbxPath],
-				});
+				const partition = { fsPath: itemPath, rbxPath: [...this.rbxPath] };
+				this.partitions.unshift(partition);
+				if (rules) this.partitionRules.set(partition, rules);
 
 				if (isDirectory) {
-					this.searchDirectory(itemPath);
+					this.searchDirectory(itemPath, undefined, rules);
 				}
 			}
 		}
 	}
 
-	private searchDirectory(directory: string, item?: string) {
+	private searchDirectory(directory: string, item?: string, rules?: RuleMatcher) {
 		const realPath = fs.realpathSync(directory);
 		const children = fs.readdirSync(realPath);
 
@@ -305,7 +329,9 @@ export class RojoResolver {
 		for (const child of children) {
 			const childPath = path.join(directory, child);
 			const childRealPath = fs.realpathSync(childPath);
-			if (fs.statSync(childRealPath).isFile() && child !== ROJO_DEFAULT_NAME && ROJO_FILE_REGEX.test(child)) {
+			if (!fs.statSync(childRealPath).isFile()) continue;
+			const rule = rules?.(childPath);
+			if (rule ? rule.use === "project" : ROJO_FILE_REGEX.test(child)) {
 				this.parseConfig(childPath);
 			}
 		}
@@ -315,7 +341,7 @@ export class RojoResolver {
 			const childPath = path.join(directory, child);
 			const childRealPath = fs.realpathSync(childPath);
 			if (fs.statSync(childRealPath).isDirectory()) {
-				this.searchDirectory(childPath, child);
+				this.searchDirectory(childPath, child, rules);
 			}
 		}
 
@@ -323,17 +349,24 @@ export class RojoResolver {
 	}
 
 	public getRbxPathFromFilePath(filePath: string): RbxPath | undefined {
-		filePath = path.resolve(filePath);
-		filePath = convertToLuau(filePath);
+		const originalPath = path.resolve(filePath);
+		filePath = convertToLuau(originalPath);
 
 		const rbxPath = this.filePathToRbxPathMap.get(filePath);
 		if (rbxPath) {
-			return rbxPath;
+			return this.fileRules.get(filePath)?.(originalPath)?.use === "ignore" ? undefined : rbxPath;
 		}
 
 		const ext = path.extname(filePath);
 		for (const partition of this.partitions) {
 			if (isPathDescendantOf(filePath, partition.fsPath)) {
+				if (filePath === partition.fsPath) return partition.rbxPath;
+				const rule = this.partitionRules.get(partition)?.(originalPath);
+				if (rule) {
+					if (rule.use === "ignore") return undefined;
+					const dir = path.relative(partition.fsPath, path.dirname(originalPath));
+					return partition.rbxPath.concat(dir ? dir.split(path.sep) : [], rule.name);
+				}
 				const stripped = stripRojoExts(filePath);
 				const relativePath = path.relative(partition.fsPath, stripped);
 				const relativeParts = relativePath === "" ? [] : relativePath.split(path.sep);
@@ -346,6 +379,17 @@ export class RojoResolver {
 	}
 
 	public getRbxTypeFromFilePath(filePath: string): RbxType {
+		if (this.fileRules.size || this.partitionRules.size) {
+			const original = path.resolve(filePath);
+			const mapped = convertToLuau(original);
+			let rules = this.fileRules.get(mapped);
+			if (!this.filePathToRbxPathMap.has(mapped)) {
+				const partition = this.partitions.find(p => isPathDescendantOf(mapped, p.fsPath));
+				if (partition) rules = this.partitionRules.get(partition);
+			}
+			const rule = rules?.(original);
+			if (rule) return RULE_TYPES.get(rule.use) ?? RbxType.ModuleScript;
+		}
 		filePath = convertToLuau(filePath);
 		const ext = path.extname(filePath);
 		const subext = path.extname(path.basename(filePath, ext));

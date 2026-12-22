@@ -6,6 +6,19 @@
 		"name": {
 			"type": "string"
 		},
+		"syncRules": {
+			"type": "array",
+			"items": {
+				"type": "object",
+				"required": ["pattern", "use"],
+				"properties": {
+					"pattern": { "type": "string" },
+					"exclude": { "type": "string" },
+					"use": { "type": "string" },
+					"suffix": { "type": "string" }
+				}
+			}
+		},
 		"servePort": {
 			"type": "integer"
 		},
