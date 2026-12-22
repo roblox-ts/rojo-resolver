@@ -223,9 +223,21 @@ export class RojoResolver {
 	private isolatedContainers = [...DEFAULT_ISOLATED_CONTAINERS];
 	public isGame = false;
 
+	// Only ancestors are active. Separate mounts may legitimately refer to the same project.
+	private activePaths = new Set<string>();
+
+	private checkRecursion(realPath: string) {
+		if (this.activePaths.has(realPath)) {
+			throw new Error(`RojoResolver: Recursive path "${realPath}"`);
+		}
+	}
+
 	private parseConfig(rojoConfigFilePath: string, doNotPush = false) {
 		if (fs.pathExistsSync(rojoConfigFilePath)) {
 			const realPath = fs.realpathSync(rojoConfigFilePath);
+			this.checkRecursion(realPath);
+
+			this.activePaths.add(realPath);
 			let configJson: unknown;
 			try {
 				configJson = JSON.parse(fs.readFileSync(realPath).toString());
@@ -236,6 +248,7 @@ export class RojoResolver {
 					this.warn(`RojoResolver: Invalid configuration! ${ajv.errorsText(validateRojo.get().errors)}`);
 				}
 			}
+			this.activePaths.delete(realPath);
 		} else {
 			this.warn(`RojoResolver: Path does not exist "${rojoConfigFilePath}"`);
 		}
@@ -292,6 +305,8 @@ export class RojoResolver {
 
 	private searchDirectory(directory: string, item?: string) {
 		const realPath = fs.realpathSync(directory);
+		this.checkRecursion(realPath);
+
 		const children = fs.readdirSync(realPath);
 
 		if (children.includes(ROJO_DEFAULT_NAME)) {
@@ -299,6 +314,7 @@ export class RojoResolver {
 			return;
 		}
 
+		this.activePaths.add(realPath);
 		if (item) this.rbxPath.push(item);
 
 		// *.project.json
@@ -320,6 +336,7 @@ export class RojoResolver {
 		}
 
 		if (item) this.rbxPath.pop();
+		this.activePaths.delete(realPath);
 	}
 
 	public getRbxPathFromFilePath(filePath: string): RbxPath | undefined {
