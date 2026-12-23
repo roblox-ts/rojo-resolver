@@ -1,25 +1,12 @@
 import path from "path";
-import picomatch from "picomatch";
+
+import { compileGlob } from "./glob";
 
 export interface SyncRule {
 	pattern: string;
 	exclude?: string;
 	use: string;
 	suffix?: string;
-}
-
-// Rojo uses globset's default mode, where a single star can cross directory boundaries.
-function compileGlob(pattern: string) {
-	// An empty glob cannot match a file. Picomatch rejects it at construction.
-	if (!pattern) return () => false;
-	return picomatch(pattern, {
-		bash: true,
-		dot: true,
-		fastpaths: false,
-		noext: true,
-		nonegate: true,
-		windows: false,
-	});
 }
 
 const INIT_FILE = /^init(?:\.(?:server|client|plugin))?\.luau?$|^init\.csv$/;

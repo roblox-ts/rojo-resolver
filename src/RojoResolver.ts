@@ -248,9 +248,14 @@ export class RojoResolver {
 			} finally {
 				if (isValidRojoConfig(configJson)) {
 					const base = path.dirname(rojoConfigFilePath);
-					const rules = configJson.syncRules?.length
-						? compileRules(base, configJson.syncRules, configJson.emitLegacyScripts)
-						: undefined;
+					let rules: RuleMatcher | undefined;
+					try {
+						if (configJson.syncRules?.length) {
+							rules = compileRules(base, configJson.syncRules, configJson.emitLegacyScripts);
+						}
+					} catch (e) {
+						this.warn(`RojoResolver: Invalid configuration! ${e instanceof Error ? e.message : e}`);
+					}
 					this.parseTree(base, configJson.name, configJson.tree, doNotPush, rules);
 				} else {
 					this.warn(`RojoResolver: Invalid configuration! ${ajv.errorsText(validateRojo.get().errors)}`);

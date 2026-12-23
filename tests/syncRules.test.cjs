@@ -156,3 +156,49 @@ test("a suffix can remove the full file name or leave it unchanged", t => {
 	check("src/other.luau", ["other.luau"], RbxType.Script);
 	check("src/all.data", ["all.data"], RbxType.ModuleScript);
 });
+
+test("globs use the syntax of Rojo's globset crate", t => {
+	// [pattern, matching files, other files], all confirmed with globset 0.4.18
+	const cases = [
+		["src/[!a].luau", ["c"], ["a"]],
+		["src/[^a].luau", ["c"], ["a"]],
+		["src/[a-c].luau", ["b"], ["d"]],
+		["src/[a-c-e].luau", ["d"], ["f"]],
+		["src/*(1).luau", ["a(1)"], ["a1"]],
+		["src/(a|b).luau", ["(a|b)"], ["a"]],
+		["src/@(a).luau", ["@(a)"], ["a"]],
+		["src/{1..3}.luau", ["1..3"], ["2"]],
+		["src/{a,{b,c}}.luau", ["a", "c"], ["d"]],
+		["src/a{.x,}.luau", ["a.x"], ["a"]],
+		["src/[[:alpha:]].luau", [], ["a"]],
+		["src/**/a.luau", ["a", "x/y/a"], ["ba"]],
+		["**/x/*.luau", ["x/a", "x/y/a"], ["a"]],
+		["src/a**.luau", ["ab", "a/b"], ["b"]],
+		["./src/a.luau", [], ["a"]],
+		["!src/a.luau", [], ["a", "b"]],
+	];
+	for (const [pattern, matching, others] of cases) {
+		const check = project(t, [{ pattern, use: "serverScript" }]);
+		for (const name of matching) check(`src/${name}.luau`, name.split("/"), RbxType.Script);
+		for (const name of others) check(`src/${name}.luau`, name.split("/"), RbxType.ModuleScript);
+	}
+});
+
+test("a backslash escapes the next character", { skip: path.sep === "\\" }, t => {
+	const check = project(t, [{ pattern: "src/\\[a\\].luau", use: "serverScript" }]);
+	check("src/[a].luau", ["[a]"], RbxType.Script);
+	check("src/a.luau", ["a"], RbxType.ModuleScript);
+});
+
+test("a pattern that Rojo rejects is reported without breaking default paths", t => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "resolver-"));
+	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	fs.mkdirSync(path.join(root, "src"));
+	for (const pattern of ["src/[a.luau", "src/{a,b.luau", "src/a}.luau", "src/[c-a].luau"]) {
+		const config = { name: "example", tree: { $path: "src" }, syncRules: [{ pattern, use: "serverScript" }] };
+		fs.writeFileSync(path.join(root, "default.project.json"), JSON.stringify(config));
+		const resolver = RojoResolver.fromPath(path.join(root, "default.project.json"));
+		assert.match(resolver.getWarnings().join(), /Invalid configuration! Invalid glob/, pattern);
+		assert.deepEqual(resolver.getRbxPathFromFilePath(path.join(root, "src/a.luau")), ["a"]);
+	}
+});
