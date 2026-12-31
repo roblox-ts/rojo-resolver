@@ -185,7 +185,7 @@ export class RojoResolver {
 
 	private warnings = new Array<string>();
 
-	private constructor() {}
+	private constructor(private readonly ignoreHiddenEntries = false) {}
 
 	private warn(str: string) {
 		this.warnings.push(str);
@@ -207,6 +207,16 @@ export class RojoResolver {
 	 */
 	public static synthetic(basePath: string) {
 		const resolver = new RojoResolver();
+		resolver.parseTree(basePath, "", { $path: basePath } as RojoTree, true);
+		return resolver;
+	}
+
+	/**
+	 * Resolve a dependency type root without discovering projects in hidden cache entries.
+	 * Explicit project mounts are still honored.
+	 */
+	public static syntheticPackage(basePath: string) {
+		const resolver = new RojoResolver(true);
 		resolver.parseTree(basePath, "", { $path: basePath } as RojoTree, true);
 		return resolver;
 	}
@@ -292,7 +302,8 @@ export class RojoResolver {
 
 	private searchDirectory(directory: string, item?: string) {
 		const realPath = fs.realpathSync(directory);
-		const children = fs.readdirSync(realPath);
+		// synthetic package discovery can ignore private cache directories without changing explicit mounts
+		const children = fs.readdirSync(realPath).filter(child => !this.ignoreHiddenEntries || !child.startsWith("."));
 
 		if (children.includes(ROJO_DEFAULT_NAME)) {
 			this.parseConfig(path.join(directory, ROJO_DEFAULT_NAME));
